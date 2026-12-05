@@ -45,6 +45,9 @@ namespace lime {
 			void ResetFrameDeadlines ();
 			void DispatchScheduledUpdate ();
 			bool TryDispatchRender (double periodMs);
+			#if !defined(IPHONE) && !defined(EMSCRIPTEN)
+			bool WaitForRenderRetry ();
+			#endif
 			void DispatchPendingRenderDeviceReset ();
 			void HandleEvent (SDL_Event* event);
 			void ProcessClipboardEvent (SDL_Event* event);
@@ -74,9 +77,7 @@ namespace lime {
 			bool active = false;
 			bool lockRender;
 			bool windowRedrawRequested = false;
-#ifdef ANDROID
 			bool renderRetryRequested = false;
-#endif
 			bool renderDeviceResetPending = false;
 			ApplicationEvent applicationEvent;
 			ClipboardEvent clipboardEvent;

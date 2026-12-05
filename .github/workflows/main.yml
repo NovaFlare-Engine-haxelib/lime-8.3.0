@@ -45,12 +45,20 @@ jobs:
           haxelib run lime rebuild tools -nocolor -verbose -nocffi
           haxelib run lime setup -alias -y -nocffi
 
+      - name: Snapshot Linux NDLL payloads
+        run: python .github/scripts/ndll_artifacts.py snapshot Linux Linux64
+
       - name: Rebuild Lime (Linux)
         run: |
           lime rebuild linux -32 -release -nocolor -verbose -nocffi
           lime rebuild linux -64 -release -nocolor -verbose -nocffi
 
+      - name: Check Linux NDLL payloads
+        id: ndll
+        run: python .github/scripts/ndll_artifacts.py compare Linux Linux64
+
       - uses: actions/upload-artifact@v4
+        if: steps.ndll.outputs.linux == 'true'
         with:
           name: Linux-NDLL
           path: |
@@ -59,6 +67,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
+        if: steps.ndll.outputs.linux64 == 'true'
         with:
           name: Linux64-NDLL
           path: |
@@ -122,12 +131,20 @@ jobs:
           haxelib run lime rebuild tools -nocolor -verbose -nocffi
           haxelib run lime setup -alias -y -nocffi
 
+      - name: Snapshot macOS NDLL payloads
+        run: python .github/scripts/ndll_artifacts.py snapshot Mac64 MacArm64
+
       - name: Rebuild Lime (macOS)
         run: |
           lime rebuild macos -clean -release -64 -nocolor -verbose -nocffi
           lime rebuild macos -clean -release -arm64 -nocolor -verbose -nocffi
 
+      - name: Check macOS NDLL payloads
+        id: ndll
+        run: python .github/scripts/ndll_artifacts.py compare Mac64 MacArm64
+
       - uses: actions/upload-artifact@v4
+        if: steps.ndll.outputs.mac64 == 'true'
         with:
           name: Mac64-NDLL
           path: |
@@ -136,6 +153,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
+        if: steps.ndll.outputs.macarm64 == 'true'
         with:
           name: MacArm64-NDLL
           path: |
@@ -197,12 +215,20 @@ jobs:
           haxelib run lime rebuild tools -nocolor -verbose -nocffi
           haxelib run lime setup -alias -y -nocffi
 
+      - name: Snapshot Windows NDLL payloads
+        run: python .github/scripts/ndll_artifacts.py snapshot Windows Windows64
+
       - name: Rebuild Lime (Windows)
         run: |
           lime rebuild windows -32 -release -nocolor -verbose -nocffi
           lime rebuild windows -64 -release -nocolor -verbose -nocffi
 
+      - name: Check Windows NDLL payloads
+        id: ndll
+        run: python .github/scripts/ndll_artifacts.py compare Windows Windows64
+
       - uses: actions/upload-artifact@v4
+        if: steps.ndll.outputs.windows == 'true'
         with:
           name: Windows-NDLL
           path: |
@@ -211,6 +237,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
+        if: steps.ndll.outputs.windows64 == 'true'
         with:
           name: Windows64-NDLL
           path: |
@@ -303,18 +330,25 @@ jobs:
         env:
           LIME_NDK_ROOT: ${{ matrix.ndk-version == 'stable' && '$ANDROID_NDK_ROOT' || steps.setup-ndk.outputs.ndk-path }}
 
+      - name: Snapshot Android NDLL payloads
+        run: python .github/scripts/ndll_artifacts.py snapshot Android
+
       - name: Rebuild Lime (Android)
         run: |
           lime rebuild android -release -nocolor -verbose -nocffi -eval
 
+      - name: Check Android NDLL payloads
+        id: ndll
+        run: python .github/scripts/ndll_artifacts.py compare Android
+
       - uses: actions/upload-artifact@v4
+        if: matrix.ndk-version != 'stable' && steps.ndll.outputs.android == 'true'
         with:
           name: Android-NDLL
           path: |
             ndll/Android/
             !**/.gitignore
           if-no-files-found: error
-        if: matrix.ndk-version != 'stable'
 
       - name: Install samples
         run: |
@@ -366,11 +400,19 @@ jobs:
           haxelib dev lime ${{ github.workspace }}
           haxelib run lime setup -alias -y -nocffi -eval
 
+      - name: Snapshot iOS NDLL payloads
+        run: python .github/scripts/ndll_artifacts.py snapshot iPhone
+
       - name: Rebuild Lime (iOS)
         run: |
           lime rebuild ios -clean -release -verbose -nocolor -eval
 
+      - name: Check iOS NDLL payloads
+        id: ndll
+        run: python .github/scripts/ndll_artifacts.py compare iPhone
+
       - uses: actions/upload-artifact@v4
+        if: steps.ndll.outputs.iphone == 'true'
         with:
           name: iPhone-NDLL
           path: |

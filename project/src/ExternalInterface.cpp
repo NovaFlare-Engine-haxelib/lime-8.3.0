@@ -15,6 +15,7 @@
 #include <graphics/utils/ImageDataUtil.h>
 #include <graphics/Image.h>
 #include <graphics/ImageBuffer.h>
+#include <graphics/GpuFrameUsage.h>
 #include <graphics/RenderEvent.h>
 #include <media/containers/OGG.h>
 #include <media/containers/WAV.h>
@@ -3185,6 +3186,13 @@ namespace lime {
 	}
 
 
+	value lime_novaflare_gpu_usage (value enabled) {
+
+		return alloc_float (GpuFrameUsage::Read (val_bool (enabled)));
+
+	}
+
+
 	HL_PRIM void HL_NAME(hl_render_event_manager_register) (vclosure* callback, RenderEvent* eventObject) {
 
 		RenderEvent::callback = new ValuePointer (callback);
@@ -4582,6 +4590,7 @@ namespace lime {
 	DEFINE_PRIME2 (lime_lzma_decompress);
 	DEFINE_PRIME2v (lime_mouse_event_manager_register);
 	DEFINE_PRIME1v (lime_neko_execute);
+	DEFINE_PRIM (lime_novaflare_gpu_usage, 1);
 	DEFINE_PRIME2v (lime_orientation_event_manager_register);
 	DEFINE_PRIME3 (lime_png_decode_bytes);
 	DEFINE_PRIME3 (lime_png_decode_file);

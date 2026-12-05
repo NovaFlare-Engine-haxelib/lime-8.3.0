@@ -4,6 +4,8 @@
 #include "../../graphics/opengl/OpenGL.h"
 #include "../../graphics/opengl/OpenGLBindings.h"
 #include <graphics/FrameTimeline.h>
+#include <graphics/FrameDriverTrace.h>
+#include <graphics/GpuFrameUsage.h>
 #include <graphics/AndroidPerformanceHints.h>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +28,7 @@ namespace lime {
 
 	bool SDLWindow::SetGLContext(SDL_GLContext restoredContext) {
 		if (renderThread.IsRunning() && !renderThread.SetContext(restoredContext)) return false;
+		if (context != restoredContext) GpuFrameUsage::ContextChanged();
 		context = restoredContext;
 		return true;
 	}
@@ -49,6 +52,7 @@ namespace lime {
 	}
 
 	void SDLWindow::PauseRendering() {
+		GpuFrameUsage::Invalidate();
 		// SDL saves the context on its event thread before Java destroys the surface.
 		for (auto window : windows) {
 			if (!window->sdlWindow || !window->context) continue;
@@ -133,6 +137,7 @@ namespace lime {
 	}
 
 	void SDLWindow::OnRenderDeviceReset() {
+		GpuFrameUsage::Invalidate();
 		SDL_Window* currentWindow = SDL_GL_GetCurrentWindow();
 		SDL_GLContext currentContext = SDL_GL_GetCurrentContext();
 		if (!currentWindow || !currentContext) return;
@@ -553,6 +558,8 @@ namespace lime {
 
 
 	static void SwapGLWindow(SDL_Window* window, const RenderThread& thread, std::uint64_t frame) {
+		const auto prepareStarted = frame && FrameTimeline::DriverTraceEnabled() ? FrameTimeline::Now() : 0;
+		GpuFrameUsage::BeforeSwap(window);
 		if (frame) {
 			FrameTimeline::EndGpu(frame);
 			static thread_local SDL_GLContext reportedContext = nullptr;
@@ -572,13 +579,16 @@ namespace lime {
 				FrameTimeline::Write({"swap_interval", frame, now, now,
 					static_cast<std::uint64_t>(interval < 0 ? -interval : interval), 0, mode});
 			}
+			if (prepareStarted)
+				FrameTimeline::Write({"driver_swap_prepare", frame, prepareStarted, FrameTimeline::Now(), 0, 0, "end_gpu", 0, "worker"});
 			FrameTimeline::Span duration("sdl_gl_swap", frame);
 			SDL_GL_SwapWindow(window);
-			return;
+		} else {
+			AndroidPerformanceHints::BeforeSwap();
+			SDL_GL_SwapWindow(window);
+			AndroidPerformanceHints::AfterSwap();
 		}
-		AndroidPerformanceHints::BeforeSwap();
-		SDL_GL_SwapWindow(window);
-		AndroidPerformanceHints::AfterSwap();
+		GpuFrameUsage::AfterSwap(window);
 	}
 
 	void SDLWindow::ContextFlip () {

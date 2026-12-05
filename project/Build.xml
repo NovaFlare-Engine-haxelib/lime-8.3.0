@@ -325,6 +325,9 @@
 			<depend name="include/graphics/RenderThread.h" />
 		</file>
 		<file name="src/graphics/FrameTimeline.cpp" />
+		<file name="src/graphics/GpuFrameUsage.cpp">
+			<depend name="include/graphics/GpuFrameUsage.h" />
+		</file>
 		<file name="src/graphics/AndroidPerformanceHints.cpp" if="android" />
 		<file name="src/graphics/SharedBufferManager.cpp" />
 		<file name="src/graphics/PerformanceMonitor.cpp" />

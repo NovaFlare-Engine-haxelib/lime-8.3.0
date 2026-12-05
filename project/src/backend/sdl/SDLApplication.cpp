@@ -4,6 +4,7 @@
 #include "SDLJoystick.h"
 #include <graphics/RenderThread.h>
 #include <graphics/FrameTimeline.h>
+#include <graphics/GpuFrameUsage.h>
 #include <graphics/AndroidPerformanceHints.h>
 #include "../../graphics/opengl/OpenGLBindings.h"
 #include <system/System.h>
@@ -57,6 +58,17 @@ namespace lime {
 		BeginTimelinePhase();
 		if (!OpenGLBindings::isMultiThreaded)
 			FrameTimeline::BeginGpu(FrameTimeline::CurrentRender());
+		if (GpuFrameUsage::IsEnabled()) {
+			static bool previousOwnerWasWorker = threaded;
+			if (previousOwnerWasWorker != threaded) {
+				GpuFrameUsage::Invalidate();
+				previousOwnerWasWorker = threaded;
+			}
+			if (threaded)
+				OpenGLBindings::renderThread->PushCommand([]() { GpuFrameUsage::BeginFrame(); });
+			else
+				GpuFrameUsage::BeginFrame();
+		}
 		RenderEvent::Dispatch(event);
 		FrameTimeline::EndRender();
 		AndroidPerformanceHints::EndRender();
@@ -278,8 +290,6 @@ namespace lime {
 		FrameTimeline::EndUpdate();
 		AndroidPerformanceHints::EndUpdate();
 
-		if (!lockRender) TryDispatchRender (framePeriod);
-
 	}
 
 
@@ -301,30 +311,45 @@ namespace lime {
 			#endif
 			if (pending >= pendingLimit) {
 				FrameTimeline::RenderBlocked (pending);
-				if (lockRender && pendingLimit == 1) {
-#ifdef ANDROID
-					renderRetryRequested = true;
-#else
-					windowRedrawRequested = true;
-#endif
-				}
+				renderRetryRequested = pendingLimit == 1;
 				return false;
 			}
 		}
 
 #ifdef ANDROID
-		if (renderRetryRequested) {
-			renderRetryRequested = false;
+		if (lockRender && renderRetryRequested) {
 			// A late retry consumes a draw slot. Leave a full period before the next scheduled draw.
 			nextRenderCounter = SDL_GetPerformanceCounter () + renderPeriodTicks;
 		}
 #endif
+		renderRetryRequested = false;
 		windowRedrawRequested = false;
 		renderEvent.type = RENDER;
 		DispatchScheduledRender (&renderEvent, periodMs);
 		return true;
 
 	}
+
+
+	#if !defined(IPHONE) && !defined(EMSCRIPTEN)
+	bool SDLApplication::WaitForRenderRetry () {
+		if (!renderRetryRequested || inBackground || !OpenGLBindings::CanRender() ||
+			!OpenGLBindings::isMultiThreaded) return false;
+
+		auto* thread = OpenGLBindings::renderThread;
+		if (!thread || !thread->IsRunning() || thread->CurrentSwapInterval() == 0) return false;
+
+		// The worker can wake us first, but presentation must not postpone an update.
+		const auto now = SDL_GetPerformanceCounter ();
+		if (nextUpdateCounter > now) {
+			auto nanoseconds = (nextUpdateCounter - now) * 1000000000ULL / performanceFrequency;
+			// Return periodically to poll SDL events at lower update rates.
+			if (nanoseconds > 8000000ULL) nanoseconds = 8000000ULL;
+			thread->WaitForPendingFrames (std::chrono::nanoseconds(nanoseconds));
+		}
+		return true;
+	}
+	#endif
 
 
 	void SDLApplication::DispatchPendingRenderDeviceReset () {
@@ -347,6 +372,7 @@ namespace lime {
 
 				AndroidPerformanceHints::SetForeground(false);
 				inBackground = true;
+				renderRetryRequested = false;
 				SDLWindow::PauseRendering();
 
 				windowEvent.type = WINDOW_DEACTIVATE;
@@ -549,9 +575,7 @@ namespace lime {
 		renderPeriodTicks = FramePeriodTicks (renderFramePeriod, performanceFrequency);
 		nextUpdateCounter = now + updatePeriodTicks;
 		nextRenderCounter = now + renderPeriodTicks;
-#ifdef ANDROID
 		renderRetryRequested = false;
-#endif
 
 	}
 
@@ -1125,9 +1149,7 @@ void SDLApplication::ProcessTextEvent (SDL_Event* event) {
 		frameRate = FrameRateOverride ("NOVAFLARE_DRAW_RATE", frameRate);
 		#endif
 		renderFramePeriod = frameRate > 0 ? 1000.0 / frameRate : 1000.0;
-#ifdef ANDROID
 		renderRetryRequested = false;
-#endif
 		if (performanceFrequency) {
 			renderPeriodTicks = FramePeriodTicks (renderFramePeriod, performanceFrequency);
 			nextRenderCounter = SDL_GetPerformanceCounter () + renderPeriodTicks;
@@ -1147,9 +1169,7 @@ void SDLApplication::ProcessTextEvent (SDL_Event* event) {
 		}
 		#endif
 		lockRender = split;
-#ifdef ANDROID
 		renderRetryRequested = false;
-#endif
 		TraceFrameSetting("split_render", split ? 1 : 0);
 		if (split && performanceFrequency) nextRenderCounter = SDL_GetPerformanceCounter () + renderPeriodTicks;
 
@@ -1189,34 +1209,17 @@ void SDLApplication::ProcessTextEvent (SDL_Event* event) {
 			now = SDL_GetPerformanceCounter ();
 		}
 
-		const bool renderDue = lockRender && now >= nextRenderCounter;
-		if (renderDue) {
+		const bool renderDue = lockRender ? now >= nextRenderCounter : updateDue;
+		if (lockRender && renderDue)
 			nextRenderCounter = AdvanceFrameDeadline (nextRenderCounter, renderPeriodTicks, now);
-			TryDispatchRender (renderFramePeriod);
-		}
 
-		if ((windowRedrawRequested
-#ifdef ANDROID
-			|| renderRetryRequested
-#endif
-			) && TryDispatchRender (lockRender ? renderFramePeriod : framePeriod)) return active;
+		if ((renderDue || windowRedrawRequested || renderRetryRequested) &&
+			TryDispatchRender (lockRender ? renderFramePeriod : framePeriod)) return active;
 
 		#if !defined(IPHONE) && !defined(EMSCRIPTEN)
-		if (active && !updateDue && !renderDue) {
+		if (active && !WaitForRenderRetry () && !updateDue && !renderDue) {
 			const auto deadline = lockRender && nextRenderCounter < nextUpdateCounter
 				? nextRenderCounter : nextUpdateCounter;
-#ifdef ANDROID
-			auto* thread = OpenGLBindings::renderThread;
-			if (renderRetryRequested && lockRender && !inBackground &&
-				OpenGLBindings::CanRender() && OpenGLBindings::isMultiThreaded &&
-				thread && thread->IsRunning() && thread->CurrentSwapInterval() != 0) {
-				const auto waitStart = SDL_GetPerformanceCounter();
-				if (deadline > waitStart) {
-					const auto nanoseconds = (deadline - waitStart) * 1000000000ULL / performanceFrequency;
-					thread->WaitForPendingFrames(std::chrono::nanoseconds(nanoseconds));
-				}
-			} else
-#endif
 			WaitForFrameDeadline (deadline, performanceFrequency);
 		}
 		#endif

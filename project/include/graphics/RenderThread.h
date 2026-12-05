@@ -67,6 +67,9 @@ namespace lime {
         }
 
         explicit operator bool() const noexcept { return invoke != nullptr; }
+#ifdef HX_WINDOWS
+        std::uintptr_t TraceAddress() const noexcept { return reinterpret_cast<std::uintptr_t>(invoke); }
+#endif
 
         void operator()() {
             invoke(object);
@@ -191,6 +194,8 @@ namespace lime {
         void SetSubmissionEnabled(bool enabled);
         bool RecordViewport(int x, int y, int width, int height);
         bool RecordActiveTexture(bool textureZero);
+        unsigned int TakeBufferName();
+        unsigned int TakeTextureName();
         
         template<typename Callable>
         bool PushCommand(Callable&& command) {
@@ -218,9 +223,7 @@ namespace lime {
 
         bool IsRenderThread() const;
         bool IsRunning() const { return running; }
-#ifdef ANDROID
         void WaitForPendingFrames(std::chrono::nanoseconds timeout);
-#endif
         bool MakeCurrent();
         bool SetSwapInterval(int interval, bool useWorker = false);
         bool ApplySwapInterval();
@@ -270,6 +273,8 @@ namespace lime {
         bool RequestContextRelease(Deadline deadline);
         bool WaitForWorkerContext(std::unique_lock<std::mutex>& lock, bool held, Deadline deadline);
         void ChangeWorkerContext(std::unique_lock<std::mutex>& lock, bool acquire);
+        void RefillGLNames();
+        void ReleaseGLNames();
         Submission SubmitFrame(bool synchronous, Deadline deadline = (Deadline::max)(), bool draining = false);
 
         SDL_Window* window;
@@ -284,6 +289,28 @@ namespace lime {
         std::atomic<int> swapInterval;
         std::atomic<int> currentSwapInterval{0};
         std::atomic<std::uint64_t> swapIntervalRevision{0};
+
+        class GLObjectNameReserve {
+        public:
+            explicit GLObjectNameReserve(const char* setting);
+            unsigned int Take();
+
+            template<typename Generate>
+            void Refill(Generate generate);
+
+            template<typename Delete>
+            void Release(Delete remove);
+
+        private:
+            static constexpr int Capacity = 64;
+            const bool enabled;
+            std::mutex mutex;
+            std::array<unsigned int, Capacity> names{};
+            std::atomic<int> count{0};
+        };
+
+        GLObjectNameReserve bufferNames;
+        GLObjectNameReserve textureNames;
         
         std::condition_variable condition;
         std::mutex mutex;

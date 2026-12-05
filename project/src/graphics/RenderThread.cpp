@@ -1,8 +1,13 @@
 #include <graphics/AndroidPerformanceHints.h>
 #include <graphics/RenderThread.h>
+#include <graphics/FrameDriverTrace.h>
 #include <cstdio>
 #include <cstdlib>
 #include <system_error>
+
+#ifdef LIME_OPENGL
+#include "opengl/OpenGL.h"
+#endif
 
 #ifdef HXCPP_TRACY
 #include <hx/TelemetryTracy.h>
@@ -15,8 +20,18 @@ namespace lime {
     std::atomic<int> RenderThread::activePendingFrames(0);
     static thread_local RenderThread* currentRenderThread = nullptr;
 
+    static bool GLNameReserveEnabled(const char* setting) {
+        const char* configured = std::getenv(setting);
+        return !configured || configured[0] != '0';
+    }
+
+    RenderThread::GLObjectNameReserve::GLObjectNameReserve(const char* setting)
+        : enabled(GLNameReserveEnabled(setting)) {}
+
     RenderThread::RenderThread()
-        : window(nullptr), context(nullptr), applicationThread(std::this_thread::get_id()), swapInterval(1) {
+        : window(nullptr), context(nullptr), applicationThread(std::this_thread::get_id()),
+          swapInterval(1), bufferNames("NOVAFLARE_BUFFER_NAME_RESERVE"),
+          textureNames("NOVAFLARE_TEXTURE_NAME_RESERVE") {
         currentFrame = new Frame();
         currentFrame->commands.reserve(1024);
 
@@ -311,17 +326,80 @@ namespace lime {
             std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMS));
     }
 
+    unsigned int RenderThread::GLObjectNameReserve::Take() {
+        if (!enabled) return 0;
+        std::lock_guard<std::mutex> lock(mutex);
+        const int available = count.load(std::memory_order_relaxed);
+        if (available == 0) return 0;
+        count.store(available - 1, std::memory_order_relaxed);
+        return names[available - 1];
+    }
+
+    template<typename Generate>
+    void RenderThread::GLObjectNameReserve::Refill(Generate generate) {
+        if (!enabled || !generate) return;
+        const int available = count.load(std::memory_order_relaxed);
+        if (available > Capacity / 2) return;
+
+        // The application thread can keep taking prepared names during the driver call.
+        std::array<unsigned int, Capacity> generated{};
+        generate(Capacity - available, generated.data());
+        std::lock_guard<std::mutex> lock(mutex);
+        int remaining = count.load(std::memory_order_relaxed);
+        for (const unsigned int name : generated) {
+            if (name != 0) names[remaining++] = name;
+        }
+        count.store(remaining, std::memory_order_relaxed);
+    }
+
+    template<typename Delete>
+    void RenderThread::GLObjectNameReserve::Release(Delete remove) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const int available = count.exchange(0, std::memory_order_relaxed);
+        if (available && remove) remove(available, names.data());
+    }
+
+    unsigned int RenderThread::TakeBufferName() {
+        if (!IsApplicationThread() || !CanSubmit()) return 0;
+        return bufferNames.Take();
+    }
+
+    unsigned int RenderThread::TakeTextureName() {
+        if (!IsApplicationThread() || !CanSubmit()) return 0;
+        return textureNames.Take();
+    }
+
+    void RenderThread::RefillGLNames() {
+#ifdef LIME_OPENGL
+        bufferNames.Refill(glGenBuffers);
+        textureNames.Refill(glGenTextures);
+#endif
+    }
+
+    void RenderThread::ReleaseGLNames() {
+#ifdef LIME_OPENGL
+        // SDL can reuse the same handle when the Android GL context is recreated.
+        const bool current = IsContextCurrent();
+        bufferNames.Release(current ? glDeleteBuffers : nullptr);
+        textureNames.Release(current ? glDeleteTextures : nullptr);
+#endif
+    }
+
     void RenderThread::ChangeWorkerContext(std::unique_lock<std::mutex>& lock, bool acquire) {
         const auto targetContext = acquire ? context : nullptr;
         contextState = acquire ? ContextState::Acquiring : ContextState::Releasing;
         lock.unlock();
 
+        if (!acquire) ReleaseGLNames();
         const bool changed = (!acquire || targetContext) && window && SDL_GL_MakeCurrent(window, targetContext) == 0;
         if (!changed) {
             std::fprintf(stderr, "RenderThread::Run: Failed to %s context: %s\n", acquire ? "bind" : "release", SDL_GetError());
         }
         const bool contextHeld = IsContextCurrent();
-        if (acquire && contextHeld) ApplySwapInterval();
+        if (acquire && contextHeld) {
+            ApplySwapInterval();
+            RefillGLNames();
+        }
 
         lock.lock();
         contextState = contextHeld ? ContextState::Held : ContextState::Released;
@@ -344,14 +422,12 @@ namespace lime {
         return nullptr;
     }
 
-#ifdef ANDROID
     void RenderThread::WaitForPendingFrames(std::chrono::nanoseconds timeout) {
         std::unique_lock<std::mutex> lock(mutex);
         condition.wait_for(lock, timeout, [this] {
             return !running || activePendingFrames.load(std::memory_order_acquire) == 0;
         });
     }
-#endif
     void RenderThread::ReturnFrame(Frame* frame) {
         frame->commands.clear();
         std::lock_guard<std::mutex> lock(mutex);
@@ -389,16 +465,36 @@ namespace lime {
             const auto dequeuedAt = timelineId ? FrameTimeline::Now() : 0;
             if (!frame->timelineUpdate) FrameTimeline::BeginGpu(timelineId);
             const auto driverStarted = timelineId ? FrameTimeline::Now() : 0;
+            const bool traceDriver = timelineId && FrameTimeline::DriverTraceEnabled();
+            const auto startCycles = traceDriver ? FrameTimeline::DriverThreadCycles() : 0;
+            if (traceDriver)
+                FrameTimeline::Write({"driver_gpu_prepare", timelineId, dequeuedAt, driverStarted,
+                    0, 0, "begin_gpu", frame->timelineBatch, "worker"});
 #endif
 #ifdef HX_ANDROID
             AndroidPerformanceHints::BeginWorkerBatch(frame->androidCycle);
 #endif
-            for (auto& command : frame->commands) {
-                if (command) command();
+#ifdef HX_WINDOWS
+            if (traceDriver) {
+                std::uint64_t index = 0;
+                for (auto& command : frame->commands) {
+                    const auto beginning = FrameTimeline::Now();
+                    if (command) command();
+                    const auto ended = FrameTimeline::Now();
+                    FrameTimeline::WriteSlowDriverCommand(timelineId, frame->timelineBatch,
+                        index++, command.TraceAddress(), beginning, ended);
+                }
+            } else
+#endif
+            {
+                for (auto& command : frame->commands) {
+                    if (command) command();
+                }
             }
 #ifdef HX_WINDOWS
             if (timelineId) {
                 const auto driverEnded = FrameTimeline::Now();
+                const auto endCycles = startCycles ? FrameTimeline::DriverThreadCycles() : 0;
                 const char* detail = frame->synchronization ? "sync" : "submission";
                 const char* phase = frame->timelineUpdate ? "update" : "render";
                 if (frame->mixedTimelinePhase)
@@ -407,6 +503,10 @@ namespace lime {
                     static_cast<std::uint64_t>(frame->queueDepth), commandCount, detail, frame->timelineBatch, phase});
                 FrameTimeline::Write({"driver_batch", timelineId, driverStarted, driverEnded,
                     commandCount, 0, detail, frame->timelineBatch, phase});
+                if (startCycles && endCycles >= startCycles)
+                    FrameTimeline::Write({"driver_cpu", timelineId, driverStarted, driverEnded,
+                        endCycles - startCycles, static_cast<std::uint64_t>(SDL_ThreadID()),
+                        "thread_cycles", frame->timelineBatch, phase});
             }
 #endif
 #ifdef HX_ANDROID
@@ -452,6 +552,8 @@ namespace lime {
             FrameMarkNamed("RenderLoop");
 #endif
             ReturnFrame(frame);
+            // Replenish after publishing completion and give already queued commands priority.
+            if (running && contextRequested && pendingFrames.empty()) RefillGLNames();
         }
 
         {

@@ -109,6 +109,19 @@ class NativeCFFI
 	private static var queueShaderParams:Dynamic;
 	private static var writeShaderParams:Dynamic;
 	private static var shaderParamsResolved = false;
+	private static var shaderBindingLookup:Dynamic;
+	private static var shaderBindingLookupResolved = false;
+
+	@:noCompletion public static function getShaderBindingLookup():Dynamic
+	{
+		if (!CFFI.enabled) return null;
+		if (!shaderBindingLookupResolved)
+		{
+			shaderBindingLookupResolved = true;
+			shaderBindingLookup = loadOptionalGLBinding("lime_gl_get_shader_binding_locations", 3);
+		}
+		return shaderBindingLookup;
+	}
 
 	@:noCompletion public static function tryQueueUniformMatrix(location:Int, dimension:Int, values:Array<Float>):Bool
 	{

@@ -1,4 +1,5 @@
 #include <graphics/FrameTimeline.h>
+#include <graphics/FrameDriverTrace.h>
 
 #ifdef HX_WINDOWS
 #include <SDL.h>
@@ -347,6 +348,33 @@ void EndRender() {
 void RenderBlocked(int depth) {
     const auto now = Now();
     if (now) Write({"queue_full", 0, now, now, static_cast<std::uint64_t>(depth), dispatch.update});
+}
+
+bool DriverTraceEnabled() {
+    static const bool enabled = [] {
+        wchar_t setting[2] = {};
+        return GetEnvironmentVariableW(L"NOVAFLARE_FRAME_DRIVER_TRACE", setting, 2) == 1 && setting[0] == L'1';
+    }();
+    return enabled;
+}
+
+std::uint64_t DriverThreadCycles() {
+    ULONG64 cycles = 0;
+    return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
+}
+
+void WriteSlowDriverCommand(std::uint64_t frame, std::uint64_t batch,
+    std::uint64_t index, std::uintptr_t address, std::uint64_t begin, std::uint64_t end) {
+    static const auto minimumTicks = SDL_GetPerformanceFrequency() / 2000;
+    if (end - begin < minimumTicks) return;
+    static const auto module = [] {
+        HMODULE result = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&DriverTraceEnabled), &result);
+        return reinterpret_cast<std::uintptr_t>(result);
+    }();
+    Write({"driver_slow_command", frame, begin, end, index, module && address >= module ? address - module : 0,
+        "command_index_and_rva", batch, "worker"});
 }
 
 void BeginGpu(std::uint64_t frame) {

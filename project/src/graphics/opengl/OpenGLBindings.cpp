@@ -2403,36 +2403,33 @@ namespace lime {
 	}
 
 
-	int lime_gl_create_buffer () {
-
-		if (OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded) {
-			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
+	namespace {
+		int CreateBufferName (const char* operation) {
+			const auto generate = [] () {
 				GLuint id = 0;
 				glGenBuffers (1, &id);
 				return id;
-			});
-		} else {
-			GLuint id = 0;
-			glGenBuffers (1, &id);
-			return id;
+			};
+
+			auto* thread = OpenGLBindings::renderThread;
+			if (!thread || !OpenGLBindings::isMultiThreaded) return generate ();
+			const auto available = thread->TakeBufferName ();
+			if (available != 0) return available;
+			return thread->RunCommandAndWait<int> (operation, generate);
 		}
+	}
+
+
+	int lime_gl_create_buffer () {
+
+		return CreateBufferName (__func__);
 
 	}
 
 
 	HL_PRIM int HL_NAME(hl_gl_create_buffer) () {
 
-		if (OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded) {
-			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
-				GLuint id = 0;
-				glGenBuffers (1, &id);
-				return id;
-			});
-		} else {
-			GLuint id = 0;
-			glGenBuffers (1, &id);
-			return id;
-		}
+		return CreateBufferName (__func__);
 
 	}
 
@@ -2643,36 +2640,33 @@ namespace lime {
 	}
 
 
-	int lime_gl_create_texture () {
-
-		if (OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded) {
-			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
+	namespace {
+		int CreateTextureName (const char* operation) {
+			const auto generate = [] () {
 				GLuint id = 0;
 				glGenTextures (1, &id);
 				return id;
-			});
-		} else {
-			GLuint id = 0;
-			glGenTextures (1, &id);
-			return id;
+			};
+
+			auto* thread = OpenGLBindings::renderThread;
+			if (!thread || !OpenGLBindings::isMultiThreaded) return generate ();
+			const auto available = thread->TakeTextureName ();
+			if (available != 0) return available;
+			return thread->RunCommandAndWait<int> (operation, generate);
 		}
+	}
+
+
+	int lime_gl_create_texture () {
+
+		return CreateTextureName (__func__);
 
 	}
 
 
 	HL_PRIM int HL_NAME(hl_gl_create_texture) () {
 
-		if (OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded) {
-			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
-				GLuint id = 0;
-				glGenTextures (1, &id);
-				return id;
-			});
-		} else {
-			GLuint id = 0;
-			glGenTextures (1, &id);
-			return id;
-		}
+		return CreateTextureName (__func__);
 
 	}
 
@@ -6036,6 +6030,56 @@ namespace lime {
 		return 0;
 		#endif
 
+	}
+
+
+	value lime_gl_get_shader_binding_locations (int program, value names, int uniformCount) {
+
+		if (!val_is_array (names)) return alloc_null ();
+		const int count = val_array_size (names);
+		if (uniformCount < 0 || uniformCount > count) return alloc_null ();
+
+		std::vector<std::string> bindingNames;
+		bindingNames.reserve (count);
+		for (int index = 0; index < count; ++index) {
+			value name = val_array_i (names, index);
+			if (!val_is_string (name)) return alloc_null ();
+			bindingNames.emplace_back (val_string (name));
+		}
+
+		struct QueryResult {
+			bool completed = false;
+			std::vector<GLint> locations;
+		};
+
+		const auto query = [program, uniformCount, &bindingNames] () {
+			QueryResult result;
+			result.completed = true;
+			if (!glIsProgram (program)) return result;
+			GLint linked = GL_FALSE;
+			glGetProgramiv (program, GL_LINK_STATUS, &linked);
+			if (linked != GL_TRUE) return result;
+
+			result.locations.reserve (bindingNames.size ());
+			for (size_t index = 0; index < bindingNames.size (); ++index) {
+				const char* name = bindingNames[index].c_str ();
+				result.locations.push_back (index < static_cast<size_t> (uniformCount)
+					? glGetUniformLocation (program, name) : glGetAttribLocation (program, name));
+			}
+			return result;
+		};
+
+		const QueryResult result = OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded
+			? OpenGLBindings::renderThread->RunCommandAndWaitOr<QueryResult> (__func__, query, QueryResult ())
+			: query ();
+		if (!result.completed) return alloc_null ();
+
+		const int size = static_cast<int> (result.locations.size ());
+		value locations = alloc_array (size);
+		for (int index = 0; index < size; ++index) {
+			val_array_set_i (locations, index, alloc_int (result.locations[index]));
+		}
+		return locations;
 	}
 
 
@@ -9545,6 +9589,7 @@ namespace lime {
 	DEFINE_PRIME2 (lime_gl_get_uniformui);
 	DEFINE_PRIME3v (lime_gl_get_uniformuiv);
 	DEFINE_PRIME2 (lime_gl_get_uniform_block_index);
+	DEFINE_PRIME3 (lime_gl_get_shader_binding_locations);
 	DEFINE_PRIME2 (lime_gl_get_uniform_location);
 	DEFINE_PRIME2 (lime_gl_get_vertex_attribf);
 	DEFINE_PRIME3v (lime_gl_get_vertex_attribfv);

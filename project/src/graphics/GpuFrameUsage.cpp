@@ -10,6 +10,11 @@
 #include <chrono>
 #include <cstdint>
 
+// SDL_opengl.h does not declare the OpenGL calling convention on iOS.
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+
 namespace lime {
 namespace GpuFrameUsage {
 namespace {

@@ -38,6 +38,7 @@ class Window
 	public var display(get, null):Display;
 	public var displayMode(get, set):DisplayMode;
 	public var lockRender(get, set):Bool;
+	public var stableUpdatePacing(get, set):Bool;
 	#if (!lime_doc_gen || (js && html5))
 	public var element(default, null):#if (js && html5) Element #else Dynamic #end;
 	#end
@@ -175,6 +176,7 @@ class Window
 	@:noCompletion private var __maxWidth:Int = 0x7FFFFFFF;
 	@:noCompletion private var __maxHeight:Int = 0x7FFFFFFF;
 	@:noCompletion private var __lockRender:Bool = false;
+	@:noCompletion private var __stableUpdatePacing:Bool = false;
 	@:noCompletion private var __drawFrameRate:Int;
 
 	#if commonjs
@@ -686,6 +688,20 @@ class Window
 
 		__backend.setLockRender(value);
 		return __lockRender = value;
+	}
+
+	@:noCompletion private inline function get_stableUpdatePacing():Bool
+	{
+		return __stableUpdatePacing;
+	}
+
+	@:noCompletion private function set_stableUpdatePacing(value:Bool):Bool
+	{
+		#if (!air && !flash && !(js && html5) && (android || windows || linux || mac))
+		return __stableUpdatePacing = __backend.setStableUpdatePacing(value);
+		#else
+		return false;
+		#end
 	}
 
 	@:noCompletion private inline function get_drawFrameRate():Int

@@ -8,6 +8,7 @@
 #include <graphics/AndroidPerformanceHints.h>
 #include "../../graphics/opengl/OpenGLBindings.h"
 #include <system/System.h>
+#include <algorithm>
 #include <map>
 #include <stdint.h>
 #include <chrono>
@@ -113,16 +114,22 @@ namespace lime {
 	}
 
 	#if !defined(IPHONE) && !defined(EMSCRIPTEN)
-	// Sleep against an absolute high-resolution deadline and reserve only the
-	// final 100 microseconds for a short spin. The previous high-FPS path used
-	// _mm_pause for the whole 0.5-1.0 ms interval, permanently consuming a CPU
-	// core and starving the render/GC workers that were supposed to help it.
-	static void WaitForFrameDeadline (uint64_t deadline, uint64_t frequency) {
-		if (frequency == 0) return;
-		uint64_t now = SDL_GetPerformanceCounter ();
-		if (now >= deadline) return;
+	static Uint64 InitialUpdateSpinReserve (Uint64 period, Uint64 frequency) {
+		return (std::min) (period, (std::max) (frequency / 10000,
+			(std::min) (period / 4, frequency / 1000)));
+	}
 
-		const uint64_t spinReserve = frequency / 10000; // 100 us
+	static void TraceUpdateSpinReserve (Uint64 reserve, Uint64 frequency) {
+		if (frequency)
+			TraceFrameSetting ("update_spin_reserve_ns", reserve * 1000000000ULL / frequency);
+	}
+
+	// Sleep only for the part of the interval outside the spin reserve.
+	static Uint64 WaitForFrameDeadline (Uint64 deadline, Uint64 frequency, Uint64 spinReserve) {
+		if (frequency == 0) return 0;
+		uint64_t now = SDL_GetPerformanceCounter ();
+		if (now >= deadline) return 0;
+
 		const uint64_t remaining = deadline - now;
 		if (remaining > spinReserve) {
 			const uint64_t waitTicks = remaining - spinReserve;
@@ -162,6 +169,8 @@ namespace lime {
 
 		while ((now = SDL_GetPerformanceCounter ()) < deadline)
 			LIME_PAUSE ();
+
+		return now;
 	}
 
 
@@ -332,6 +341,39 @@ namespace lime {
 
 
 	#if !defined(IPHONE) && !defined(EMSCRIPTEN)
+	Uint64 SDLApplication::StableUpdateSpinReserve () const {
+		if (!stableUpdatePacing || inBackground) return 0;
+		#ifndef ANDROID
+		if (!SDL_GetKeyboardFocus ()) return 0;
+		#endif
+		return (std::max) (stableUpdateSpinTicks, InitialUpdateSpinReserve (updatePeriodTicks, performanceFrequency));
+	}
+
+	void SDLApplication::ObserveStableUpdateWait (Uint64 wakeCounter) {
+		// Measure when the wait returns so later event handling and game work aren't counted.
+		if (!wakeCounter || wakeCounter < nextUpdateCounter) return;
+		const auto lateness = wakeCounter - nextUpdateCounter;
+		const auto threshold = (std::max) (performanceFrequency / 10000, updatePeriodTicks / 64);
+		const auto initialReserve = InitialUpdateSpinReserve (updatePeriodTicks, performanceFrequency);
+		if (lateness > threshold) {
+			stableUpdateWaitTicks = 0;
+			const auto currentReserve = (std::max) (stableUpdateSpinTicks, initialReserve);
+			const auto increase = (std::max) (currentReserve / 2, lateness);
+			stableUpdateSpinTicks = currentReserve + (std::min) (updatePeriodTicks - currentReserve, increase);
+			if (stableUpdateSpinTicks != currentReserve)
+				TraceUpdateSpinReserve (stableUpdateSpinTicks, performanceFrequency);
+			return;
+		}
+
+		if (stableUpdateSpinTicks <= initialReserve) return;
+		stableUpdateWaitTicks += updatePeriodTicks;
+		if (stableUpdateWaitTicks >= performanceFrequency) {
+			stableUpdateWaitTicks = 0;
+			stableUpdateSpinTicks = initialReserve + (stableUpdateSpinTicks - initialReserve) / 2;
+			TraceUpdateSpinReserve (stableUpdateSpinTicks, performanceFrequency);
+		}
+	}
+
 	bool SDLApplication::WaitForRenderRetry () {
 		if (!renderRetryRequested || inBackground || !OpenGLBindings::CanRender() ||
 			!OpenGLBindings::isMultiThreaded) return false;
@@ -342,10 +384,27 @@ namespace lime {
 		// The worker can wake us first, but presentation must not postpone an update.
 		const auto now = SDL_GetPerformanceCounter ();
 		if (nextUpdateCounter > now) {
-			auto nanoseconds = (nextUpdateCounter - now) * 1000000000ULL / performanceFrequency;
-			// Return periodically to poll SDL events at lower update rates.
-			if (nanoseconds > 8000000ULL) nanoseconds = 8000000ULL;
-			thread->WaitForPendingFrames (std::chrono::nanoseconds(nanoseconds));
+			const auto spinReserve = StableUpdateSpinReserve ();
+			const auto remaining = nextUpdateCounter - now;
+			const auto spinStart = nextUpdateCounter - (std::min) (remaining, spinReserve);
+			if (now < spinStart) {
+				auto nanoseconds = (spinStart - now) * 1000000000ULL / performanceFrequency;
+				// Return periodically to poll SDL events at lower update rates.
+				if (nanoseconds > 8000000ULL) nanoseconds = 8000000ULL;
+				thread->WaitForPendingFrames (std::chrono::nanoseconds(nanoseconds));
+			}
+			if (spinReserve) {
+				auto wakeCounter = SDL_GetPerformanceCounter ();
+				if (wakeCounter >= spinStart) {
+					// Keep the swap wakeup while waiting actively for the update.
+					while (wakeCounter < nextUpdateCounter && thread->IsRunning()
+						&& RenderThread::activePendingFrames.load (std::memory_order_acquire) != 0) {
+						LIME_PAUSE ();
+						wakeCounter = SDL_GetPerformanceCounter ();
+					}
+				}
+				ObserveStableUpdateWait (wakeCounter);
+			}
 		}
 		return true;
 	}
@@ -372,6 +431,7 @@ namespace lime {
 
 				AndroidPerformanceHints::SetForeground(false);
 				inBackground = true;
+				ResetStableUpdatePacing ();
 				renderRetryRequested = false;
 				SDLWindow::PauseRendering();
 
@@ -576,6 +636,15 @@ namespace lime {
 		nextUpdateCounter = now + updatePeriodTicks;
 		nextRenderCounter = now + renderPeriodTicks;
 		renderRetryRequested = false;
+		ResetStableUpdatePacing ();
+	}
+
+	void SDLApplication::ResetStableUpdatePacing () {
+		stableUpdateSpinTicks = 0;
+		stableUpdateWaitTicks = 0;
+		#if !defined(IPHONE) && !defined(EMSCRIPTEN)
+		TraceUpdateSpinReserve (StableUpdateSpinReserve (), performanceFrequency);
+		#endif
 
 	}
 
@@ -1043,6 +1112,11 @@ void SDLApplication::ProcessTextEvent (SDL_Event* event) {
 
 
 	void SDLApplication::ProcessWindowEvent (SDL_Event* event) {
+		#if !defined(ANDROID) && !defined(IPHONE) && !defined(EMSCRIPTEN)
+		if (stableUpdatePacing && (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+			event->window.event == SDL_WINDOWEVENT_FOCUS_LOST))
+			ResetStableUpdatePacing ();
+		#endif
 		const auto timelineNow = FrameTimeline::Now();
 		if (timelineNow) {
 			const SDL_WindowEvent& window = event->window;
@@ -1133,11 +1207,14 @@ void SDLApplication::ProcessTextEvent (SDL_Event* event) {
 		#ifdef _WIN32
 		frameRate = FrameRateOverride ("NOVAFLARE_UPDATE_RATE", frameRate);
 		#endif
-		framePeriod = frameRate > 0 ? 1000.0 / frameRate : 1000.0;
+		const auto newPeriod = frameRate > 0 ? 1000.0 / frameRate : 1000.0;
+		const bool periodChanged = newPeriod != framePeriod;
+		framePeriod = newPeriod;
 		if (performanceFrequency) {
 			updatePeriodTicks = FramePeriodTicks (framePeriod, performanceFrequency);
 			nextUpdateCounter = SDL_GetPerformanceCounter () + updatePeriodTicks;
 		}
+		if (periodChanged) ResetStableUpdatePacing ();
 		TraceFrameSetting("update_period_ns", static_cast<std::uint64_t>(framePeriod * 1000000.0 + .5));
 
 	}
@@ -1173,6 +1250,14 @@ void SDLApplication::ProcessTextEvent (SDL_Event* event) {
 		TraceFrameSetting("split_render", split ? 1 : 0);
 		if (split && performanceFrequency) nextRenderCounter = SDL_GetPerformanceCounter () + renderPeriodTicks;
 
+	}
+
+	void SDLApplication::SetStableUpdatePacing (bool enabled) {
+		#if defined(ANDROID) || defined(_WIN32) || defined(__linux__) || defined(HX_MACOS)
+		if (stableUpdatePacing == enabled) return;
+		stableUpdatePacing = enabled;
+		ResetStableUpdatePacing ();
+		#endif
 	}
 
 
@@ -1218,9 +1303,15 @@ void SDLApplication::ProcessTextEvent (SDL_Event* event) {
 
 		#if !defined(IPHONE) && !defined(EMSCRIPTEN)
 		if (active && !WaitForRenderRetry () && !updateDue && !renderDue) {
-			const auto deadline = lockRender && nextRenderCounter < nextUpdateCounter
-				? nextRenderCounter : nextUpdateCounter;
-			WaitForFrameDeadline (deadline, performanceFrequency);
+			const bool drawFirst = lockRender && nextRenderCounter < nextUpdateCounter;
+			const auto deadline = drawFirst ? nextRenderCounter : nextUpdateCounter;
+			const auto updateSpinReserve = StableUpdateSpinReserve ();
+			// If drawing comes first, reserve only the overlap with the update's spin window.
+			const auto untilUpdate = nextUpdateCounter - deadline;
+			const auto spinReserve = (std::max) (performanceFrequency / 10000,
+				updateSpinReserve - (std::min) (updateSpinReserve, untilUpdate));
+			const auto wakeCounter = WaitForFrameDeadline (deadline, performanceFrequency, spinReserve);
+			if (updateSpinReserve) ObserveStableUpdateWait (wakeCounter);
 		}
 		#endif
 

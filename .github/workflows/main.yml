@@ -1,6 +1,9 @@
 name: CI
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 env:
   HAXE_VERSION: 4.2.5
 
@@ -438,3 +441,60 @@ jobs:
         run: |
           lime create SimpleAudio -verbose -nocolor -eval
           lime build SimpleAudio ios -release -nosign -verbose -nocolor -eval
+
+  publish-ndlls:
+    needs: [linux, macos, windows, android, ios]
+    if: >-
+      ${{ !cancelled() &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          contains(needs.*.result, 'success') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-NDLL'
+          path: ${{ runner.temp }}/lime-ndlls
+          merge-multiple: false
+
+      - name: Commit rebuilt NDLLs
+        shell: bash
+        env:
+          NDLL_ARTIFACTS: ${{ runner.temp }}/lime-ndlls
+          LINUX_RESULT: ${{ needs.linux.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+          IOS_RESULT: ${{ needs.ios.result }}
+        run: |
+          platforms=()
+          if [[ "$LINUX_RESULT" == success ]]; then platforms+=(Linux Linux64); fi
+          if [[ "$MACOS_RESULT" == success ]]; then platforms+=(Mac64 MacArm64); fi
+          if [[ "$WINDOWS_RESULT" == success ]]; then platforms+=(Windows Windows64); fi
+          if [[ "$ANDROID_RESULT" == success ]]; then platforms+=(Android); fi
+          if [[ "$IOS_RESULT" == success ]]; then platforms+=(iPhone); fi
+
+          python .github/scripts/ndll_artifacts.py install "$NDLL_ARTIFACTS" "${platforms[@]}"
+          git add -- ndll
+          if git diff --cached --quiet; then
+            echo "No rebuilt NDLL changes to publish."
+            exit 0
+          fi
+
+          remote_ref=$(git ls-remote --exit-code --refs origin "$GITHUB_REF")
+          read -r branch_sha _ <<< "$remote_ref"
+          if [[ "$branch_sha" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping publication because the branch moved after this build started."
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update rebuilt Lime NDLLs'
+          git push origin "HEAD:$GITHUB_REF"

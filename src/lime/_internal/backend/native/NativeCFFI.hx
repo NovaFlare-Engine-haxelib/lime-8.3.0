@@ -245,6 +245,10 @@ class NativeCFFI
 
 	@:cffi private static function lime_application_set_split_update(handle:Dynamic, value:Bool):Void;
 
+	#if (android || windows || linux || mac)
+	@:cffi private static function lime_application_set_stable_update_pacing(handle:Dynamic, value:Bool):Void;
+	#end
+
 	@:cffi private static function lime_application_update(handle:Dynamic):Bool;
 
 	@:cffi private static function lime_audio_load(data:Dynamic, buffer:Dynamic):Dynamic;
@@ -588,6 +592,10 @@ class NativeCFFI
 		"lime_application_set_render_frame_rate", "odv", false));
 	private static var lime_application_set_split_update = new cpp.Callable<cpp.Object->Bool->cpp.Void>(cpp.Prime._loadPrime("lime",
 		"lime_application_set_split_update", "obv", false));
+	#if (android || windows || linux || mac)
+	private static var lime_application_set_stable_update_pacing = new cpp.Callable<cpp.Object->Bool->cpp.Void>(cpp.Prime._loadPrime("lime",
+		"lime_application_set_stable_update_pacing", "obv", false));
+	#end
 	private static var lime_application_update = new cpp.Callable<cpp.Object->Bool>(cpp.Prime._loadPrime("lime", "lime_application_update", "ob", false));
 	private static var lime_audio_load = new cpp.Callable<cpp.Object->cpp.Object->cpp.Object>(cpp.Prime._loadPrime("lime", "lime_audio_load", "ooo", false));
 	private static var lime_audio_load_bytes = new cpp.Callable<cpp.Object->cpp.Object->cpp.Object>(cpp.Prime._loadPrime("lime", "lime_audio_load_bytes",
@@ -887,6 +895,9 @@ class NativeCFFI
 	private static var lime_application_set_frame_rate = CFFI.load("lime", "lime_application_set_frame_rate", 2);
 	private static var lime_application_set_render_frame_rate = CFFI.load("lime", "lime_application_set_render_frame_rate", 2);
 	private static var lime_application_set_split_update = CFFI.load("lime", "lime_application_set_split_update", 2);
+	#if (android || windows || linux || mac)
+	private static var lime_application_set_stable_update_pacing = CFFI.load("lime", "lime_application_set_stable_update_pacing", 2);
+	#end
 	private static var lime_application_update = CFFI.load("lime", "lime_application_update", 1);
 	private static var lime_audio_load = CFFI.load("lime", "lime_audio_load", 2);
 	private static var lime_audio_load_bytes = CFFI.load("lime", "lime_audio_load_bytes", 2);
@@ -1091,6 +1102,11 @@ class NativeCFFI
 
 	@:hlNative("lime", "hl_application_set_split_update") private static function lime_application_set_split_update(handle:CFFIPointer,
 		value:Bool):Void {}
+
+	#if (android || windows || linux || mac)
+	@:hlNative("lime", "hl_application_set_stable_update_pacing") private static function lime_application_set_stable_update_pacing(
+		handle:CFFIPointer, value:Bool):Void {}
+	#end
 
 	@:hlNative("lime", "hl_application_update") private static function lime_application_update(handle:CFFIPointer):Bool
 	{

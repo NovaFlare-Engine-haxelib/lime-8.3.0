@@ -36,6 +36,7 @@ namespace lime {
 			virtual void SetFrameRate (double frameRate);
 			virtual void SetRenderFrameRate (double frameRate);
 			virtual void SetLockRender (bool split);
+			virtual void SetStableUpdatePacing (bool enabled);
 			virtual bool Update ();
 
 			void RegisterWindow (SDLWindow *window);
@@ -43,9 +44,12 @@ namespace lime {
 		private:
 
 			void ResetFrameDeadlines ();
+			void ResetStableUpdatePacing ();
 			void DispatchScheduledUpdate ();
 			bool TryDispatchRender (double periodMs);
 			#if !defined(IPHONE) && !defined(EMSCRIPTEN)
+			Uint64 StableUpdateSpinReserve () const;
+			void ObserveStableUpdateWait (Uint64 wakeCounter);
 			bool WaitForRenderRetry ();
 			#endif
 			void DispatchPendingRenderDeviceReset ();
@@ -76,6 +80,7 @@ namespace lime {
 
 			bool active = false;
 			bool lockRender;
+			bool stableUpdatePacing = false;
 			bool windowRedrawRequested = false;
 			bool renderRetryRequested = false;
 			bool renderDeviceResetPending = false;
@@ -88,6 +93,8 @@ namespace lime {
 			Uint64 renderPeriodTicks = 0;
 			Uint64 nextUpdateCounter = 0;
 			Uint64 nextRenderCounter = 0;
+			Uint64 stableUpdateSpinTicks = 0;
+			Uint64 stableUpdateWaitTicks = 0;
 			Uint32 initFlags;
 			DropEvent dropEvent;
 			GamepadEvent gamepadEvent;

@@ -779,6 +779,19 @@ class NativeWindow
 		return value;
 	}
 
+	public function setStableUpdatePacing(value:Bool):Bool
+	{
+		#if (!macro && lime_cffi && !disable_cffi && (android || windows || linux || mac))
+		if (handle != null)
+		{
+			NativeCFFI.lime_application_set_stable_update_pacing(parent.application.__backend.handle, value);
+			return value;
+		}
+		#end
+
+		return false;
+	}
+
 	public function setFullscreen(value:Bool):Bool
 	{
 		if (handle != null)
